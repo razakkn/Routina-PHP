@@ -1,5 +1,5 @@
-# Local config (contains secrets)
-config/config.php
+# Local config overrides (contains secrets)
+config/config.local.php
 
 # Local databases
 *.sqlite
