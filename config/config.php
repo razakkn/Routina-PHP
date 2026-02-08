@@ -1,5 +1,5 @@
 <?php
-$env = getenv('APP_ENV') ?: getenv('ROUTINA_ENV') ?: 'dev';
+$env = getenv('APP_ENV') ?: getenv('ROUTINA_ENV') ?: 'prod';
 $env = strtolower(trim($env));
 $base = __DIR__;
 
