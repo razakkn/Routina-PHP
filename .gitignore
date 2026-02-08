@@ -21,6 +21,11 @@ Routina_Asp/
 # Cache / runtime
 storage/cache/
 storage/logs/
+storage/sessions/
+
+# Local debug/test files
+public/debug.php
+public/test.php
 
 # OS / IDE
 .DS_Store
