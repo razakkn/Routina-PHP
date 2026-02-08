@@ -35,7 +35,7 @@ class User
     public string $relationship_status = 'single';
     public ?int $partner_member_id = null;
     public ?string $family_relation = null;
-    public bool $share_profile_publicly = false;
+    public bool $share_profile_publicly = true;
 
     /**
      * Create a new User instance from data array.
@@ -68,7 +68,12 @@ class User
         $this->relationship_status = $data['relationship_status'] ?? 'single';
         $this->partner_member_id = isset($data['partner_member_id']) ? (int)$data['partner_member_id'] : null;
         $this->family_relation = $data['family_relation'] ?? null;
-        $this->share_profile_publicly = !empty($data['share_profile_publicly']) ? true : false;
+        // Default to true (checked) only when value is missing/null; explicit 0/false respects user's choice
+        if (!array_key_exists('share_profile_publicly', $data) || $data['share_profile_publicly'] === null) {
+            $this->share_profile_publicly = true; // Default: share profile
+        } else {
+            $this->share_profile_publicly = !empty($data['share_profile_publicly']);
+        }
     }
 
     /**
@@ -353,4 +358,280 @@ class User
             return false;
         }
     }
+
+    /**
+     * Schedule account for deletion with a grace period.
+     * Instead of immediate deletion, marks the account for future deletion.
+     *
+     * @param int $userId User ID
+     * @param int $graceDays Number of days before permanent deletion (default: 30)
+     * @return array{success: bool, deletion_date: ?string, token: ?string, error: ?string}
+     */
+    public static function scheduleDeletion(int $userId, int $graceDays = 30): array
+    {
+        $db = Database::getConnection();
+        
+        try {
+            // Generate a unique cancellation token
+            $token = bin2hex(random_bytes(32));
+            $deletionDate = date('Y-m-d H:i:s', strtotime("+{$graceDays} days"));
+            
+            // Try to update with soft-delete columns (may need schema migration)
+            $stmt = $db->prepare("UPDATE users SET 
+                deletion_scheduled_at = :scheduled,
+                deletion_token = :token,
+                is_active = 0
+                WHERE id = :uid");
+            
+            $stmt->execute([
+                'scheduled' => $deletionDate,
+                'token' => $token,
+                'uid' => $userId
+            ]);
+            
+            if ($stmt->rowCount() === 0) {
+                return ['success' => false, 'deletion_date' => null, 'token' => null, 'error' => 'User not found'];
+            }
+            
+            return [
+                'success' => true,
+                'deletion_date' => $deletionDate,
+                'token' => $token,
+                'error' => null
+            ];
+            
+        } catch (\PDOException $e) {
+            $msg = strtolower($e->getMessage());
+            
+            // If columns don't exist, fall back to immediate deletion
+            if (strpos($msg, 'unknown column') !== false || 
+                strpos($msg, 'no such column') !== false ||
+                strpos($msg, 'does not exist') !== false) {
+                error_log("User::scheduleDeletion - soft-delete columns not found, falling back to immediate deletion");
+                return [
+                    'success' => false,
+                    'deletion_date' => null,
+                    'token' => null,
+                    'error' => 'SCHEMA_FALLBACK'
+                ];
+            }
+            
+            error_log("User::scheduleDeletion failed for user {$userId}: " . $e->getMessage());
+            return ['success' => false, 'deletion_date' => null, 'token' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Cancel a scheduled account deletion and restore the account.
+     *
+     * @param string $token The cancellation token
+     * @return array{success: bool, user_id: ?int, email: ?string, error: ?string}
+     */
+    public static function cancelDeletion(string $token): array
+    {
+        if (strlen($token) < 32) {
+            return ['success' => false, 'user_id' => null, 'email' => null, 'error' => 'Invalid token'];
+        }
+        
+        $db = Database::getConnection();
+        
+        try {
+            // Find user by token
+            $stmt = $db->prepare("SELECT id, email, display_name, deletion_scheduled_at FROM users WHERE deletion_token = :token");
+            $stmt->execute(['token' => $token]);
+            $user = $stmt->fetch(\PDO::FETCH_ASSOC);
+            
+            if (!$user) {
+                return ['success' => false, 'user_id' => null, 'email' => null, 'error' => 'Invalid or expired token'];
+            }
+            
+            // Check if deletion date has passed
+            if ($user['deletion_scheduled_at'] && strtotime($user['deletion_scheduled_at']) < time()) {
+                return ['success' => false, 'user_id' => null, 'email' => null, 'error' => 'Account has already been deleted'];
+            }
+            
+            // Restore the account
+            $stmt = $db->prepare("UPDATE users SET 
+                deletion_scheduled_at = NULL,
+                deletion_token = NULL,
+                is_active = 1
+                WHERE id = :uid");
+            
+            $stmt->execute(['uid' => $user['id']]);
+            
+            return [
+                'success' => true,
+                'user_id' => (int)$user['id'],
+                'email' => $user['email'],
+                'display_name' => $user['display_name'] ?? 'User',
+                'error' => null
+            ];
+            
+        } catch (\PDOException $e) {
+            error_log("User::cancelDeletion failed: " . $e->getMessage());
+            return ['success' => false, 'user_id' => null, 'email' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Find user scheduled for deletion by token.
+     *
+     * @param string $token Deletion cancellation token
+     * @return array|null User data or null
+     */
+    public static function findByDeletionToken(string $token): ?array
+    {
+        if (strlen($token) < 32) {
+            return null;
+        }
+        
+        $db = Database::getConnection();
+        
+        try {
+            $stmt = $db->prepare("SELECT id, email, display_name, deletion_scheduled_at FROM users WHERE deletion_token = :token");
+            $stmt->execute(['token' => $token]);
+            return $stmt->fetch(\PDO::FETCH_ASSOC) ?: null;
+        } catch (\PDOException $e) {
+            return null;
+        }
+    }
+
+    /**
+     * Find a user with pending deletion by email address.
+     * Used during registration to offer account restoration.
+     *
+     * @param string $email Email address
+     * @return array|null User data with deletion info, or null if not found/not pending
+     */
+    public static function findPendingDeletionByEmail(string $email): ?array
+    {
+        $db = Database::getConnection();
+        $email = strtolower(trim($email));
+        
+        try {
+            $stmt = $db->prepare("
+                SELECT id, email, display_name, routina_id, deletion_scheduled_at, deletion_token
+                FROM users 
+                WHERE LOWER(email) = :email 
+                  AND deletion_scheduled_at IS NOT NULL 
+                  AND deletion_scheduled_at > :now
+                  AND is_active = 0
+            ");
+            $stmt->execute([
+                'email' => $email,
+                'now' => date('Y-m-d H:i:s')
+            ]);
+            $user = $stmt->fetch(\PDO::FETCH_ASSOC);
+            
+            if ($user) {
+                return [
+                    'id' => (int)$user['id'],
+                    'email' => $user['email'],
+                    'display_name' => $user['display_name'],
+                    'routina_id' => $user['routina_id'] ?? null,
+                    'deletion_scheduled_at' => $user['deletion_scheduled_at'],
+                    'deletion_token' => $user['deletion_token'],
+                    'days_remaining' => max(0, (int)ceil((strtotime($user['deletion_scheduled_at']) - time()) / 86400))
+                ];
+            }
+            
+            return null;
+        } catch (\PDOException $e) {
+            // Schema might not have soft-delete columns
+            $msg = strtolower($e->getMessage());
+            if (strpos($msg, 'unknown column') !== false || 
+                strpos($msg, 'no such column') !== false ||
+                strpos($msg, 'does not exist') !== false) {
+                return null;
+            }
+            error_log("User::findPendingDeletionByEmail failed: " . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Restore a user account from pending deletion by email and password verification.
+     *
+     * @param string $email Email address
+     * @param string $password Password for verification
+     * @return array{success: bool, user_id: ?int, error: ?string}
+     */
+    public static function restoreFromDeletionWithPassword(string $email, string $password): array
+    {
+        $db = Database::getConnection();
+        $email = strtolower(trim($email));
+        
+        try {
+            // Find the pending deletion account
+            $stmt = $db->prepare("
+                SELECT id, email, password, display_name, deletion_scheduled_at
+                FROM users 
+                WHERE LOWER(email) = :email 
+                  AND deletion_scheduled_at IS NOT NULL 
+                  AND deletion_scheduled_at > :now
+                  AND is_active = 0
+            ");
+            $stmt->execute([
+                'email' => $email,
+                'now' => date('Y-m-d H:i:s')
+            ]);
+            $user = $stmt->fetch(\PDO::FETCH_ASSOC);
+            
+            if (!$user) {
+                return ['success' => false, 'user_id' => null, 'error' => 'No pending deletion found for this email'];
+            }
+            
+            // Verify password
+            $storedPassword = $user['password'] ?? '';
+            if ($storedPassword === '' || $storedPassword === null) {
+                // Google-only account - allow restore without password
+            } else {
+                if (!password_verify($password, $storedPassword)) {
+                    return ['success' => false, 'user_id' => null, 'error' => 'Invalid password'];
+                }
+            }
+            
+            // Restore the account
+            $stmt = $db->prepare("
+                UPDATE users SET 
+                    deletion_scheduled_at = NULL,
+                    deletion_token = NULL,
+                    is_active = 1
+                WHERE id = :uid
+            ");
+            $stmt->execute(['uid' => $user['id']]);
+            
+            return [
+                'success' => true,
+                'user_id' => (int)$user['id'],
+                'display_name' => $user['display_name'] ?? 'User',
+                'error' => null
+            ];
+            
+        } catch (\PDOException $e) {
+            error_log("User::restoreFromDeletionWithPassword failed: " . $e->getMessage());
+            return ['success' => false, 'user_id' => null, 'error' => 'Failed to restore account'];
+        }
+    }
+
+    /**
+     * Get users whose scheduled deletion date has passed.
+     * Used by a cleanup job to permanently delete accounts.
+     *
+     * @return array List of user IDs to delete
+     */
+    public static function getUsersPendingPermanentDeletion(): array
+    {
+        $db = Database::getConnection();
+        
+        try {
+            $stmt = $db->prepare("SELECT id FROM users WHERE deletion_scheduled_at IS NOT NULL AND deletion_scheduled_at <= :now");
+            $stmt->execute(['now' => date('Y-m-d H:i:s')]);
+            return array_column($stmt->fetchAll(\PDO::FETCH_ASSOC), 'id');
+        } catch (\PDOException $e) {
+            error_log("User::getUsersPendingPermanentDeletion failed: " . $e->getMessage());
+            return [];
+        }
+    }
 }
+

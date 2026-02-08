@@ -1,17 +1,30 @@
 <?php
 
+// Resolve app root for both:
+// - repo layout: /public/index.php with /views, /src one level up
+// - shared hosting layout: /index.php alongside /views, /src
+$appRoot = realpath(__DIR__ . '/../');
+if ($appRoot === false || !is_dir($appRoot . '/views')) {
+    $appRoot = __DIR__;
+}
+$publicDir = __DIR__;
+define('ROUTINA_APP_ROOT', $appRoot);
+define('ROUTINA_PUBLIC_DIR', $publicDir);
+
 // Error handling for production
 error_reporting(E_ALL);
 ini_set('display_errors', '0'); // Don't show errors to users
 ini_set('log_errors', '1');
-// ini_set('error_log', __DIR__ . '/../storage/error.log'); // Use default PHP error log
+// Force PHP errors to a writable file on shared hosting for debugging.
+// Safe to keep on dev; remove or adjust for production if needed.
+ini_set('error_log', ROUTINA_APP_ROOT . '/storage/error.log');
 
 // Global exception handler
 set_exception_handler(function ($e) {
     error_log("Uncaught Exception: " . $e->getMessage() . "\n" . $e->getTraceAsString());
     http_response_code(500);
-    if (file_exists(__DIR__ . '/../views/errors/500.php')) {
-        include __DIR__ . '/../views/errors/500.php';
+    if (file_exists(ROUTINA_APP_ROOT . '/views/errors/500.php')) {
+        include ROUTINA_APP_ROOT . '/views/errors/500.php';
     } else {
         echo '<!DOCTYPE html><html><head><title>Error</title></head><body>';
         echo '<h1>Something went wrong</h1>';
@@ -36,7 +49,7 @@ spl_autoload_register(function ($class) {
     $prefix = 'Routina\\';
 
     // Base directory for the namespace prefix
-    $base_dir = __DIR__ . '/../src/';
+    $base_dir = ROUTINA_APP_ROOT . '/src/';
 
     // Does the class use the namespace prefix?
     $len = strlen($prefix);
@@ -60,7 +73,7 @@ spl_autoload_register(function ($class) {
 });
 
 // Enforce HTTPS when app_url is HTTPS to keep secure cookies consistent
-$cfgFile = __DIR__ . '/../config/config.php';
+$cfgFile = ROUTINA_APP_ROOT . '/config/config.php';
 if (is_file($cfgFile)) {
     $cfg = require $cfgFile;
     $appUrl = is_array($cfg) ? (string)($cfg['app_url'] ?? '') : '';
@@ -92,7 +105,7 @@ if (is_file($cfgFile)) {
 
 // Session hardening (must run before session_start)
 ini_set('session.use_strict_mode', '1');
-$sessionPath = __DIR__ . '/../storage/sessions';
+$sessionPath = ROUTINA_APP_ROOT . '/storage/sessions';
 if (!is_dir($sessionPath)) {
     @mkdir($sessionPath, 0777, true);
 }
@@ -167,7 +180,7 @@ header('Permissions-Policy: geolocation=(self), microphone=(), camera=()');
 // Simple static helper: serve /galaxy or /galaxy.html directly from public folder for demo preview
 $reqPath = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($reqPath === '/galaxy' || $reqPath === '/galaxy.html') {
-    $file = __DIR__ . '/galaxy.html';
+    $file = ROUTINA_PUBLIC_DIR . '/galaxy.html';
     if (file_exists($file)) {
         http_response_code(200);
         header('Content-Type: text/html; charset=utf-8');
@@ -182,9 +195,9 @@ if ($reqPath === '/galaxy' || $reqPath === '/galaxy.html') {
 function app_config($key = null, $default = null) {
     static $config = null;
     if ($config === null) {
-        $configFile = __DIR__ . '/../config/config.php';
+        $configFile = ROUTINA_APP_ROOT . '/config/config.php';
         if (!is_file($configFile)) {
-            $configFile = __DIR__ . '/../config/config.example.php';
+            $configFile = ROUTINA_APP_ROOT . '/config/config.example.php';
         }
         $config = require $configFile;
     }
@@ -305,7 +318,7 @@ function abort(int $code = 500, string $title = 'Error', string $message = 'An u
     }
     
     // Render error view
-    $viewPath = __DIR__ . '/../views/errors/error.php';
+    $viewPath = ROUTINA_APP_ROOT . '/views/errors/error.php';
     if (file_exists($viewPath)) {
         include $viewPath;
     } else {
@@ -401,7 +414,7 @@ function view($path, $data = []) {
         $Model = (object)[]; // Empty object to prevent errors
     }
 
-    $viewPath = __DIR__ . '/../views/' . $path . '.php';
+    $viewPath = ROUTINA_APP_ROOT . '/views/' . $path . '.php';
     if (file_exists($viewPath)) {
         include $viewPath;
     } else {
@@ -412,7 +425,7 @@ function view($path, $data = []) {
 // Router
 
 function cache_dir() {
-    return __DIR__ . '/../storage/cache';
+    return ROUTINA_APP_ROOT . '/storage/cache';
 }
 
 function cache_get_json($key, $ttlSeconds) {
@@ -821,6 +834,16 @@ if ($requestUri === '/register') {
     exit;
 }
 
+if ($requestUri === '/register/restore-offer') {
+    $controller = new \Routina\Controllers\AuthController();
+    if ($method === 'POST') {
+        $controller->restoreAccount();
+    } else {
+        $controller->showRestoreOffer();
+    }
+    exit;
+}
+
 if ($requestUri === '/forgot-password') {
     $controller = new \Routina\Controllers\AuthController();
     $controller->forgotPassword();
@@ -878,6 +901,71 @@ if ($requestUri === '/profile/delete') {
     require_login();
     $controller = new \Routina\Controllers\ProfileController();
     $controller->deleteAccount();
+    exit;
+}
+
+// Export user data (GDPR compliance)
+if ($requestUri === '/profile/export-data') {
+    require_login();
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->exportData();
+    exit;
+}
+
+// Download encrypted backup (step 1: generate and show key)
+if ($requestUri === '/profile/download-backup') {
+    require_login();
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->downloadEncryptedBackup();
+    exit;
+}
+
+// Show backup recovery key (step 2: display key)
+if ($requestUri === '/profile/backup-key') {
+    require_login();
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->showBackupKey();
+    exit;
+}
+
+// Download the actual backup file (step 3: download)
+if ($requestUri === '/profile/backup-download') {
+    require_login();
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->downloadBackupFile();
+    exit;
+}
+
+// Data import page (upload backup)
+if ($requestUri === '/profile/import' && $method === 'GET') {
+    require_login();
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->showImportPage();
+    exit;
+}
+
+// Process import upload
+if ($requestUri === '/profile/import' && $method === 'POST') {
+    require_login();
+    csrf_verify();
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->processImportUpload();
+    exit;
+}
+
+// Execute import with selected modules
+if ($requestUri === '/profile/import/execute' && $method === 'POST') {
+    require_login();
+    csrf_verify();
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->executeImport();
+    exit;
+}
+
+// Cancel scheduled account deletion
+if ($requestUri === '/account/cancel-deletion') {
+    $controller = new \Routina\Controllers\ProfileController();
+    $controller->cancelDeletion();
     exit;
 }
 

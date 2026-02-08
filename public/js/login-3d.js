@@ -1,4 +1,13 @@
 // login-3d.js
+
+// Helper function to escape HTML entities for safe innerHTML usage
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    const div = document.createElement('div');
+    div.textContent = String(str);
+    return div.innerHTML;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     // UI Elements
     const introText = document.getElementById('intro-text');
@@ -234,13 +243,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 fetch('/api/check-routina-id?id=' + encodeURIComponent(value))
                     .then(r => r.json())
                     .then(data => {
+                        const safeValue = escapeHtml(value);
                         if (data.available) {
-                            routinaIdStatus.innerHTML = '<span style="color: #4ecdc4;">✓ @' + value + ' is available!</span>';
+                            routinaIdStatus.innerHTML = '<span style="color: #4ecdc4;">✓ @' + safeValue + ' is available!</span>';
                             routinaIdInput.dataset.available = 'true';
                             // Re-trigger password validation to update button state
                             if (passwordInput) passwordInput.dispatchEvent(new Event('input'));
                         } else {
-                            routinaIdStatus.innerHTML = '<span style="color: #ff6b6b;">✕ @' + value + ' is taken</span>';
+                            routinaIdStatus.innerHTML = '<span style="color: #ff6b6b;">✕ @' + safeValue + ' is taken</span>';
                             routinaIdInput.dataset.available = 'false';
                         }
                     })

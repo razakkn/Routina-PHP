@@ -221,7 +221,7 @@
                                 <?php if ($mode === 'edit'): ?>
                                     <div class="mb-3">
                                         <div class="form-check">
-                                            <input class="form-check-input" type="checkbox" id="ShareProfilePublicly" name="ShareProfilePublicly" value="1" <?php echo !empty($Model->Input['ShareProfilePublicly']) ? 'checked' : ''; ?> />
+                                            <input class="form-check-input" type="checkbox" id="ShareProfilePublicly" name="ShareProfilePublicly" value="1" <?php echo (!array_key_exists('ShareProfilePublicly', $Model->Input) || !empty($Model->Input['ShareProfilePublicly'])) ? 'checked' : ''; ?> />
                                             <label class="form-check-label" for="ShareProfilePublicly">Share my profile details (DOB, email, phone) in other users' family trees</label>
                                         </div>
                                         <div class="form-text">If unchecked, your email/phone/DOB will be masked when shown in other users' family trees.</div>
@@ -571,6 +571,34 @@
                                 <div class="profile-item__value"><?php echo htmlspecialchars(trim($v) !== '' ? $v : '—'); ?></div>
                             </div>
                         <?php endforeach; ?>
+                    </div>
+                </div>
+
+                <!-- Data & Backup Section -->
+                <div class="profile-card" style="margin-top: 14px; border: 1px solid rgba(23, 162, 184, 0.3); background: linear-gradient(135deg, #f0faff 0%, #fff 100%);">
+                    <div class="profile-card__head">
+                        <div class="profile-card__title" style="color: #0c5460;">📦 Data &amp; Backup</div>
+                        <div class="profile-card__privacy">Your Data</div>
+                    </div>
+
+                    <div style="padding: 12px 0;">
+                        <p style="margin: 0 0 12px 0; color: #666; font-size: 0.9rem;">
+                            Download a backup of all your data. Use encrypted backup if you want to restore later.
+                        </p>
+                        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                            <a href="/profile/export-data" class="btn btn-outline-info btn-sm">
+                                📄 Download JSON
+                            </a>
+                            <a href="/profile/download-backup" class="btn btn-info btn-sm">
+                                🔐 Encrypted Backup
+                            </a>
+                            <a href="/profile/import" class="btn btn-outline-secondary btn-sm">
+                                📥 Import Data
+                            </a>
+                        </div>
+                        <p style="margin: 8px 0 0 0; color: #888; font-size: 0.75rem;">
+                            💡 Encrypted backups can be restored to any account using your recovery key.
+                        </p>
                     </div>
                 </div>
 

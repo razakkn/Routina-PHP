@@ -5,6 +5,7 @@ namespace Routina\Controllers;
 use Routina\Models\User;
 use Routina\Config\Database;
 use Routina\Services\AuthService;
+use Routina\Services\EmailService;
 
 class AuthController {
     public function login() {
@@ -31,6 +32,15 @@ class AuthController {
             // User not found
             if (!$user) {
                 view('account/login', ['error' => 'Account not found. Please check your Routina ID or create a new account.', 'routina_id' => $routinaId]);
+                return;
+            }
+
+            // Check if account is soft-deleted (pending deletion)
+            if (isset($user['is_active']) && $user['is_active'] == 0) {
+                view('account/login', [
+                    'error' => 'This account has been scheduled for deletion. To restore your account, please sign up again with your email address.',
+                    'routina_id' => $routinaId
+                ]);
                 return;
             }
 
@@ -272,7 +282,25 @@ class AuthController {
             return;
         }
 
-        // Check if email is already in use
+        // Check if email has a pending deletion (offer restoration)
+        $pendingDeletion = \Routina\Models\User::findPendingDeletionByEmail($email);
+        if ($pendingDeletion) {
+            // Store in session for the restore flow
+            $_SESSION['pending_restore'] = [
+                'email' => $email,
+                'user_id' => $pendingDeletion['id'],
+                'display_name' => $pendingDeletion['display_name'],
+                'routina_id' => $pendingDeletion['routina_id'],
+                'days_remaining' => $pendingDeletion['days_remaining'],
+                'deletion_date' => $pendingDeletion['deletion_scheduled_at']
+            ];
+            
+            // Redirect to restore offer page
+            header('Location: /register/restore-offer');
+            exit;
+        }
+
+        // Check if email is already in use (active account)
         if (AuthService::findByEmail($email)) {
             view('account/register', [
                 'error' => 'This email is already associated with an account.',
@@ -581,6 +609,7 @@ class AuthController {
         // Check if user exists by Google ID
         $user = AuthService::findByGoogleId($googleId);
         $isNewUser = false;
+        $wasRestored = false;
 
         if (!$user) {
             error_log("Google callback: no user found by Google ID $googleId");
@@ -599,31 +628,86 @@ class AuthController {
                 
                 $user = $existingByEmail;
             } else {
-                error_log("Google callback: creating new user for email $googleEmail");
-                // Create new user
-                $userId = AuthService::createFromGoogle([
-                    'id' => $googleId,
-                    'email' => $googleEmail,
-                    'name' => $googleName
-                ]);
+                // Check if there's a pending deletion for this email - restore automatically with Google OAuth
+                $pendingUser = User::findPendingDeletionByEmail($googleEmail);
                 
-                if (!$userId) {
-                    error_log("Google callback: failed to create user");
-                    view('account/login', ['error' => 'Failed to create account.']);
-                    return;
+                if ($pendingUser) {
+                    error_log("Google callback: found pending deletion for email $googleEmail, restoring account");
+                    // Restore the account automatically since Google verified their identity
+                    $db = Database::getConnection();
+                    $stmt = $db->prepare("
+                        UPDATE users 
+                        SET deletion_scheduled_at = NULL, 
+                            deletion_token = NULL, 
+                            is_active = 1,
+                            google_id = :gid,
+                            email_verified_at = CURRENT_TIMESTAMP
+                        WHERE id = :id
+                    ");
+                    $stmt->execute(['gid' => $googleId, 'id' => $pendingUser['id']]);
+                    
+                    $wasRestored = true;
+                    
+                    // Send restoration email
+                    EmailService::sendAccountRestored($googleEmail, $pendingUser['display_name'] ?? $googleName);
+                    
+                    // Fetch the restored user
+                    $stmt = $db->prepare("SELECT * FROM users WHERE id = :id");
+                    $stmt->execute(['id' => $pendingUser['id']]);
+                    $user = $stmt->fetch();
+                    
+                    error_log("Google callback: account restored for user ID " . $user['id']);
+                } else {
+                    error_log("Google callback: creating new user for email $googleEmail");
+                    // Create new user
+                    $userId = AuthService::createFromGoogle([
+                        'id' => $googleId,
+                        'email' => $googleEmail,
+                        'name' => $googleName
+                    ]);
+                    
+                    if (!$userId) {
+                        error_log("Google callback: failed to create user");
+                        view('account/login', ['error' => 'Failed to create account.']);
+                        return;
+                    }
+
+                    // Auto-populate profile from family tree if email exists there
+                    AuthService::autoPopulateFromFamilyTree($userId, $googleEmail);
+                    $isNewUser = true;
+
+                    $db = Database::getConnection();
+                    $stmt = $db->prepare("SELECT * FROM users WHERE id = :id");
+                    $stmt->execute(['id' => $userId]);
+                    $user = $stmt->fetch();
                 }
-
-                // Auto-populate profile from family tree if email exists there
-                AuthService::autoPopulateFromFamilyTree($userId, $googleEmail);
-                $isNewUser = true;
-
-                $db = Database::getConnection();
-                $stmt = $db->prepare("SELECT * FROM users WHERE id = :id");
-                $stmt->execute(['id' => $userId]);
-                $user = $stmt->fetch();
             }
         } else {
             error_log("Google callback: user found by Google ID $googleId, user ID " . $user['id']);
+            
+            // Check if this user has a pending deletion - if so, restore them
+            if (!empty($user['deletion_scheduled_at']) && empty($user['is_active'])) {
+                error_log("Google callback: user has pending deletion, restoring account");
+                $db = Database::getConnection();
+                $stmt = $db->prepare("
+                    UPDATE users 
+                    SET deletion_scheduled_at = NULL, 
+                        deletion_token = NULL, 
+                        is_active = 1
+                    WHERE id = :id
+                ");
+                $stmt->execute(['id' => $user['id']]);
+                
+                $wasRestored = true;
+                
+                // Send restoration email
+                EmailService::sendAccountRestored($user['email'], $user['display_name'] ?? $googleName);
+                
+                // Refresh user data
+                $stmt = $db->prepare("SELECT * FROM users WHERE id = :id");
+                $stmt->execute(['id' => $user['id']]);
+                $user = $stmt->fetch();
+            }
         }
 
         // Log in user
@@ -634,6 +718,12 @@ class AuthController {
             'email' => $user['email'] ?? $googleEmail,
             'routina_id' => $user['routina_id'] ?? null
         ];
+        
+        // Set flash message if account was restored
+        if ($wasRestored) {
+            $_SESSION['flash_message'] = 'Welcome back! Your account has been successfully restored.';
+        }
+        
         error_log("Google callback: session set for user ID " . $user['id'] . ", routina_id: " . ($user['routina_id'] ?? 'null'));
 
         // Check if user needs to set Routina ID
@@ -648,5 +738,92 @@ class AuthController {
         session_write_close();
         header('Location: /dashboard');
         exit;
+    }
+
+    /**
+     * Show the restore account offer page.
+     * Displayed when a user tries to register with an email that has a pending deletion.
+     */
+    public function showRestoreOffer(): void
+    {
+        $pendingRestore = $_SESSION['pending_restore'] ?? null;
+        
+        if (!$pendingRestore) {
+            header('Location: /register');
+            exit;
+        }
+        
+        view('account/restore_offer', [
+            'email' => $pendingRestore['email'],
+            'display_name' => $pendingRestore['display_name'],
+            'routina_id' => $pendingRestore['routina_id'],
+            'days_remaining' => $pendingRestore['days_remaining'],
+            'deletion_date' => $pendingRestore['deletion_date']
+        ]);
+    }
+
+    /**
+     * Handle the restore account action.
+     * Verifies password and restores the account.
+     */
+    public function restoreAccount(): void
+    {
+        $pendingRestore = $_SESSION['pending_restore'] ?? null;
+        
+        if (!$pendingRestore) {
+            header('Location: /register');
+            exit;
+        }
+        
+        $password = $_POST['password'] ?? '';
+        $action = $_POST['action'] ?? '';
+        
+        // User chose to create new account instead
+        if ($action === 'new_account') {
+            // Clear pending restore and let them re-register
+            // The old account will be permanently deleted after grace period
+            unset($_SESSION['pending_restore']);
+            $_SESSION['flash_message'] = 'You can create a new account. Your previous account will be permanently deleted after the grace period.';
+            header('Location: /register');
+            exit;
+        }
+        
+        // User wants to restore - verify password
+        $email = $pendingRestore['email'];
+        $result = \Routina\Models\User::restoreFromDeletionWithPassword($email, $password);
+        
+        if ($result['success']) {
+            // Clear pending restore session
+            unset($_SESSION['pending_restore']);
+            
+            // Log the user in
+            session_regenerate_id(true);
+            $_SESSION['user_id'] = $result['user_id'];
+            $_SESSION['user_data'] = [
+                'name' => $result['display_name'],
+                'email' => $email,
+                'routina_id' => $pendingRestore['routina_id']
+            ];
+            
+            // Send restoration confirmation email
+            try {
+                \Routina\Services\EmailService::sendAccountRestored($email, $result['display_name']);
+            } catch (\Throwable $e) {
+                error_log("Failed to send restoration email: " . $e->getMessage());
+            }
+            
+            $_SESSION['flash_message'] = 'Welcome back! Your account has been restored successfully.';
+            header('Location: /dashboard');
+            exit;
+        } else {
+            view('account/restore_offer', [
+                'email' => $pendingRestore['email'],
+                'display_name' => $pendingRestore['display_name'],
+                'routina_id' => $pendingRestore['routina_id'],
+                'days_remaining' => $pendingRestore['days_remaining'],
+                'deletion_date' => $pendingRestore['deletion_date'],
+                'error' => $result['error'] ?? 'Failed to restore account. Please check your password.'
+            ]);
+        }
     }
 }

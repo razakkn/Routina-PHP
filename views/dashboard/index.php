@@ -3,6 +3,14 @@
 <div class="dashv2">
   <div class="dashv2-shell">
     <div class="dashv2-main">
+      <?php if (!empty($_SESSION['flash_message'])): ?>
+        <div class="alert alert-success" style="margin: 0 0 1rem; padding: 1rem; border-radius: 8px; background: linear-gradient(135deg, rgba(46, 204, 113, 0.2) 0%, rgba(52, 152, 219, 0.2) 100%); border: 1px solid rgba(46, 204, 113, 0.4); color: #2ecc71;">
+          <span style="margin-right: 8px;">✨</span>
+          <?php echo htmlspecialchars($_SESSION['flash_message']); ?>
+        </div>
+        <?php unset($_SESSION['flash_message']); ?>
+      <?php endif; ?>
+      
       <section class="dashv2-hero">
         <div>
           <div class="dashv2-title">

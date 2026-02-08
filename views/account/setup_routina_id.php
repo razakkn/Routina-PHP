@@ -54,6 +54,14 @@ document.addEventListener('DOMContentLoaded', function() {
     const suggestionBtns = document.querySelectorAll('.suggestion-btn');
     let timeout = null;
 
+    // Helper function to escape HTML entities
+    function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        const div = document.createElement('div');
+        div.textContent = String(str);
+        return div.innerHTML;
+    }
+
     // Click suggestion to fill
     suggestionBtns.forEach(btn => {
         btn.addEventListener('click', function() {
@@ -84,10 +92,11 @@ document.addEventListener('DOMContentLoaded', function() {
         fetch('/api/check-routina-id?id=' + encodeURIComponent(id))
             .then(r => r.json())
             .then(data => {
+                const safeId = escapeHtml(id);
                 if (data.available) {
-                    status.innerHTML = '<span class="text-success">✓ @' + id + ' is available!</span>';
+                    status.innerHTML = '<span class="text-success">✓ @' + safeId + ' is available!</span>';
                 } else {
-                    status.innerHTML = '<span class="text-danger">✕ @' + id + ' is already taken</span>';
+                    status.innerHTML = '<span class="text-danger">✕ @' + safeId + ' is already taken</span>';
                 }
             })
             .catch(() => {

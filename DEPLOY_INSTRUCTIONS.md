@@ -249,6 +249,47 @@ chmod -R 755 public_html/storage/
 
 ---
 
+## FTP Deployment (Automated)
+
+Use the PowerShell script for automated FTP uploads:
+
+### Development Environment
+```powershell
+# Dev FTP credentials (already matches script defaults)
+$env:ROUTINA_FTP_SERVER = $env:routina_ftp_server
+$env:ROUTINA_FTP_USER = $env:routina_ftp_user
+$env:ROUTINA_FTP_PASS = $env:routina_ftp_pass
+
+# Deploy to dev
+powershell -ExecutionPolicy Bypass -File scripts/ftp_upload.ps1 -PublicToRoot
+```
+
+### Production Environment
+```powershell
+# Production FTP credentials
+$env:ROUTINA_FTP_SERVER = $env:routina_pftp_server
+$env:ROUTINA_FTP_USER = $env:routina_Pftp_user
+$env:ROUTINA_FTP_PASS = $env:routina_Pftp_pass
+
+# Deploy to production
+powershell -ExecutionPolicy Bypass -File scripts/ftp_upload.ps1 -PublicToRoot
+```
+
+### FTP Environment Variables Reference
+
+| Environment | Variable | Description |
+|-------------|----------|-------------|
+| **Dev** | `routina_ftp_server` | Development FTP server |
+| **Dev** | `routina_ftp_user` | Development FTP username |
+| **Dev** | `routina_ftp_pass` | Development FTP password |
+| **Prod** | `routina_pftp_server` | Production FTP server |
+| **Prod** | `routina_Pftp_user` | Production FTP username |
+| **Prod** | `routina_Pftp_pass` | Production FTP password |
+
+> ⚠️ **Security Note**: Never commit FTP credentials to version control. Store them as system environment variables or use a secure vault.
+
+---
+
 ## Quick Reference
 
 | Item | Value |

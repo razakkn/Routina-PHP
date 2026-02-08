@@ -147,7 +147,7 @@ class ProfileController {
                 'PartnerEmail' => (is_array($partner) ? ($partner['email'] ?? '') : ''),
                 'PartnerPhone' => (is_array($partner) ? ($partner['phone'] ?? '') : ''),
                 'PartnerNoEmail' => (is_array($partner) ? (!empty($partner['no_email']) ? 1 : 0) : 0)
-                ,'ShareProfilePublicly' => !empty($user->share_profile_publicly) ? 1 : 0
+                ,'ShareProfilePublicly' => $user->share_profile_publicly ? 1 : 0
             ],
             'Avatar' => (object)[
                 'HasImage' => !empty($user->avatar_image_url) || !empty($user->avatar_preset_key),
@@ -326,7 +326,7 @@ class ProfileController {
 
             // Propagate profile fields to any linked family member entries in other users' trees
             try {
-                \Routina\Models\Family::updateLinkedRecordsForUser((int)$user->id, [
+                Family::updateLinkedRecordsForUser((int)$user->id, [
                     'display_name' => $user->display_name,
                     'dob' => $user->dob,
                     'email' => $user->email,
@@ -543,6 +543,32 @@ class ProfileController {
         }
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            // Rate limiting: max 5 deletion attempts per hour
+            $rateLimitKey = 'delete_attempt_' . $userId;
+            $maxAttempts = 5;
+            $windowSeconds = 3600; // 1 hour
+            
+            if (!isset($_SESSION[$rateLimitKey])) {
+                $_SESSION[$rateLimitKey] = ['count' => 0, 'window_start' => time()];
+            }
+            
+            $rateData = &$_SESSION[$rateLimitKey];
+            if (time() - $rateData['window_start'] > $windowSeconds) {
+                // Reset window
+                $rateData = ['count' => 0, 'window_start' => time()];
+            }
+            
+            if ($rateData['count'] >= $maxAttempts) {
+                $remainingMinutes = (int)ceil(($windowSeconds - (time() - $rateData['window_start'])) / 60);
+                view('account/delete_account', [
+                    'user' => $user,
+                    'error' => "Too many deletion attempts. Please wait {$remainingMinutes} minutes before trying again."
+                ]);
+                return;
+            }
+            
+            $rateData['count']++;
+            
             $confirmText = trim($_POST['confirm_text'] ?? '');
             $password = $_POST['password'] ?? '';
             
@@ -587,11 +613,27 @@ class ProfileController {
                 }
             }
             
-            // Perform the deletion
-            $deleteError = null;
-            $deleted = User::deleteAccount($userId, $deleteError);
+            // Try grace period deletion first
+            $scheduleResult = User::scheduleDeletion($userId, 30);
             
-            if ($deleted) {
+            if ($scheduleResult['success']) {
+                // Send email notification
+                $userEmail = $user['email'] ?? '';
+                // Sanitize display name to prevent email header/content injection
+                $displayName = \Routina\Services\EmailService::sanitizeDisplayName(
+                    $user['display_name'] ?? $user['routina_id'] ?? 'User'
+                );
+                $deletionDate = date('F j, Y \a\t g:i A', strtotime($scheduleResult['deletion_date']));
+                
+                if ($userEmail) {
+                    \Routina\Services\EmailService::sendAccountDeletionScheduled(
+                        $userEmail,
+                        $displayName,
+                        $deletionDate,
+                        $scheduleResult['token']
+                    );
+                }
+                
                 // Clear session
                 $_SESSION = [];
                 if (ini_get('session.use_cookies')) {
@@ -600,22 +642,334 @@ class ProfileController {
                 }
                 session_destroy();
                 
-                // Redirect to goodbye page
-                header('Location: /account-deleted');
+                // Redirect to goodbye page with grace period info
+                header('Location: /account-deleted?scheduled=1&date=' . urlencode($deletionDate));
                 exit;
-            } else {
-                $ref = bin2hex(random_bytes(4));
-                $safeDetail = is_string($deleteError) && $deleteError !== '' ? $deleteError : 'unknown';
-                error_log("Account deletion failed for user {$userId} [ref={$ref}]: {$safeDetail}");
-
-                view('account/delete_account', [
-                    'user' => $user,
-                    'error' => 'Failed to delete account. Please try again. If this keeps happening, contact support with reference: ' . $ref
-                ]);
-                return;
             }
+            
+            // Fall back to immediate deletion if schema doesn't support grace period
+            if ($scheduleResult['error'] === 'SCHEMA_FALLBACK') {
+                $deleteError = null;
+                $deleted = User::deleteAccount($userId, $deleteError);
+                
+                if ($deleted) {
+                    // Send final deletion email
+                    $userEmail = $user['email'] ?? '';
+                    // Sanitize display name to prevent email header/content injection
+                    $displayName = \Routina\Services\EmailService::sanitizeDisplayName(
+                        $user['display_name'] ?? 'User'
+                    );
+                    if ($userEmail) {
+                        \Routina\Services\EmailService::sendAccountDeleted($userEmail, $displayName);
+                    }
+                    
+                    // Clear session
+                    $_SESSION = [];
+                    if (ini_get('session.use_cookies')) {
+                        $params = session_get_cookie_params();
+                        setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
+                    }
+                    session_destroy();
+                    
+                    header('Location: /account-deleted');
+                    exit;
+                } else {
+                    $ref = bin2hex(random_bytes(4));
+                    $safeDetail = is_string($deleteError) && $deleteError !== '' ? $deleteError : 'unknown';
+                    error_log("Account deletion failed for user {$userId} [ref={$ref}]: {$safeDetail}");
+
+                    view('account/delete_account', [
+                        'user' => $user,
+                        'error' => 'Failed to delete account. Please try again. If this keeps happening, contact support with reference: ' . $ref
+                    ]);
+                    return;
+                }
+            }
+            
+            // Schedule failed for other reason
+            $ref = bin2hex(random_bytes(4));
+            error_log("Account deletion scheduling failed for user {$userId} [ref={$ref}]: " . ($scheduleResult['error'] ?? 'unknown'));
+            
+            view('account/delete_account', [
+                'user' => $user,
+                'error' => 'Failed to schedule account deletion. Please try again. Reference: ' . $ref
+            ]);
+            return;
         }
 
         view('account/delete_account', ['user' => $user]);
     }
+
+    /**
+     * Export user data as JSON download (GDPR compliance).
+     */
+    public function exportData()
+    {
+        if (!isset($_SESSION['user_id'])) {
+            header('Location: /login');
+            exit;
+        }
+
+        $userId = (int)$_SESSION['user_id'];
+        \Routina\Services\DataExportService::downloadAsJson($userId);
+    }
+
+    /**
+     * Cancel scheduled account deletion and restore the account.
+     */
+    public function cancelDeletion()
+    {
+        $token = $_GET['token'] ?? '';
+        
+        if (empty($token)) {
+            view('account/account_deleted', [
+                'error' => 'Invalid or missing cancellation token.',
+                'restored' => false
+            ]);
+            return;
+        }
+        
+        $result = User::cancelDeletion($token);
+        
+        if ($result['success']) {
+            // Send restoration confirmation email
+            $email = $result['email'] ?? '';
+            // Sanitize display name to prevent email header/content injection
+            $displayName = \Routina\Services\EmailService::sanitizeDisplayName(
+                $result['display_name'] ?? 'User'
+            );
+            
+            if ($email) {
+                \Routina\Services\EmailService::sendAccountRestored($email, $displayName);
+            }
+            
+            view('account/account_deleted', [
+                'restored' => true,
+                'display_name' => $displayName
+            ]);
+        } else {
+            view('account/account_deleted', [
+                'error' => $result['error'] ?? 'Failed to restore account. The link may have expired.',
+                'restored' => false
+            ]);
+        }
+    }
+
+    /**
+     * Download encrypted backup with recovery key.
+     */
+    public function downloadEncryptedBackup()
+    {
+        if (!isset($_SESSION['user_id'])) {
+            header('Location: /login');
+            exit;
+        }
+        
+        $userId = (int)$_SESSION['user_id'];
+        
+        // Generate encrypted export
+        $export = \Routina\Services\DataExportService::exportEncrypted($userId);
+        
+        // Store key in session for the confirmation page
+        $_SESSION['backup_recovery_key'] = $export['key'];
+        $_SESSION['backup_filename'] = $export['filename'];
+        $_SESSION['backup_data'] = $export['data'];
+        
+        // Redirect to key display page
+        header('Location: /profile/backup-key');
+        exit;
+    }
+
+    /**
+     * Show the recovery key and download link.
+     */
+    public function showBackupKey()
+    {
+        if (!isset($_SESSION['user_id']) || !isset($_SESSION['backup_recovery_key'])) {
+            header('Location: /profile?section=profile&mode=edit');
+            exit;
+        }
+        
+        view('account/backup_key', [
+            'recovery_key' => $_SESSION['backup_recovery_key'],
+            'filename' => $_SESSION['backup_filename']
+        ]);
+    }
+
+    /**
+     * Actually download the encrypted backup file.
+     */
+    public function downloadBackupFile()
+    {
+        if (!isset($_SESSION['user_id']) || !isset($_SESSION['backup_data'])) {
+            header('Location: /profile?section=profile&mode=edit');
+            exit;
+        }
+        
+        $filename = $_SESSION['backup_filename'] ?? 'routina-backup.rtnbak';
+        $data = $_SESSION['backup_data'];
+        
+        // Clear from session after download
+        unset($_SESSION['backup_recovery_key'], $_SESSION['backup_filename'], $_SESSION['backup_data']);
+        
+        header('Content-Type: application/octet-stream');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        header('Content-Length: ' . strlen($data));
+        header('Cache-Control: no-cache, no-store, must-revalidate');
+        
+        echo $data;
+        exit;
+    }
+
+    /**
+     * Show the data import page (upload backup file).
+     */
+    public function showImportPage()
+    {
+        if (!isset($_SESSION['user_id'])) {
+            header('Location: /login');
+            exit;
+        }
+        
+        view('account/import_data', [
+            'step' => 'upload'
+        ]);
+    }
+
+    /**
+     * Process uploaded backup file and show module selection.
+     */
+    public function processImportUpload()
+    {
+        if (!isset($_SESSION['user_id'])) {
+            header('Location: /login');
+            exit;
+        }
+        
+        $recoveryKey = $_POST['recovery_key'] ?? '';
+        
+        // Check file upload
+        if (!isset($_FILES['backup_file']) || $_FILES['backup_file']['error'] !== UPLOAD_ERR_OK) {
+            view('account/import_data', [
+                'step' => 'upload',
+                'error' => 'Please select a valid backup file to upload.'
+            ]);
+            return;
+        }
+        
+        $file = $_FILES['backup_file'];
+        
+        // Validate file size (max 10MB)
+        if ($file['size'] > 10 * 1024 * 1024) {
+            view('account/import_data', [
+                'step' => 'upload',
+                'error' => 'Backup file is too large. Maximum size is 10MB.'
+            ]);
+            return;
+        }
+        
+        // Read file content
+        $fileContent = file_get_contents($file['tmp_name']);
+        if ($fileContent === false) {
+            view('account/import_data', [
+                'step' => 'upload',
+                'error' => 'Failed to read backup file.'
+            ]);
+            return;
+        }
+        
+        // Validate backup
+        $validation = \Routina\Services\DataImportService::validateBackup($fileContent, $recoveryKey);
+        
+        if (!$validation['valid']) {
+            view('account/import_data', [
+                'step' => 'upload',
+                'error' => $validation['error']
+            ]);
+            return;
+        }
+        
+        // Store in session for next step
+        $_SESSION['import_data'] = $validation['data'];
+        $_SESSION['import_modules'] = $validation['modules'];
+        
+        // Get profile fields if available
+        $profileFields = [];
+        if (!empty($validation['data']['profile'])) {
+            $profileFields = \Routina\Services\DataImportService::getProfileFields($validation['data']['profile']);
+        }
+        
+        view('account/import_data', [
+            'step' => 'select_modules',
+            'modules' => $validation['modules'],
+            'profile_fields' => $profileFields,
+            'export_date' => $validation['data']['export_info']['exported_at'] ?? 'Unknown'
+        ]);
+    }
+
+    /**
+     * Execute the import with selected modules and fields.
+     */
+    public function executeImport()
+    {
+        if (!isset($_SESSION['user_id']) || !isset($_SESSION['import_data'])) {
+            header('Location: /profile/import');
+            exit;
+        }
+        
+        $userId = (int)$_SESSION['user_id'];
+        $backupData = $_SESSION['import_data'];
+        $availableModules = $_SESSION['import_modules'] ?? [];
+        
+        // Get selected modules
+        $selectedModules = $_POST['modules'] ?? [];
+        if (!is_array($selectedModules)) {
+            $selectedModules = [];
+        }
+        
+        // Validate selected modules
+        $selectedModules = array_filter($selectedModules, fn($m) => isset($availableModules[$m]));
+        
+        if (empty($selectedModules)) {
+            $profileFields = [];
+            if (!empty($backupData['profile'])) {
+                $profileFields = \Routina\Services\DataImportService::getProfileFields($backupData['profile']);
+            }
+            
+            view('account/import_data', [
+                'step' => 'select_modules',
+                'modules' => $availableModules,
+                'profile_fields' => $profileFields,
+                'export_date' => $backupData['export_info']['exported_at'] ?? 'Unknown',
+                'error' => 'Please select at least one module to import.'
+            ]);
+            return;
+        }
+        
+        // Get selected profile fields
+        $selectedProfileFields = $_POST['profile_fields'] ?? [];
+        if (!is_array($selectedProfileFields)) {
+            $selectedProfileFields = [];
+        }
+        
+        // Execute import
+        $result = \Routina\Services\DataImportService::importData(
+            $userId,
+            $backupData,
+            $selectedModules,
+            $selectedProfileFields
+        );
+        
+        // Clear session data
+        unset($_SESSION['import_data'], $_SESSION['import_modules']);
+        
+        view('account/import_data', [
+            'step' => 'complete',
+            'success' => $result['success'],
+            'imported' => $result['imported'],
+            'errors' => $result['errors'],
+            'modules' => $availableModules
+        ]);
+    }
 }
+

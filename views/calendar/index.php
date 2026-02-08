@@ -497,6 +497,13 @@
 </div>
 
 <script>
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    const div = document.createElement('div');
+    div.textContent = String(str);
+    return div.innerHTML;
+}
+
 function showEventDetails(event) {
     const modal = document.getElementById('eventDetailsModal');
     const titleEl = document.getElementById('eventDetailTitle');
@@ -504,22 +511,31 @@ function showEventDetails(event) {
     
     titleEl.textContent = event.title || 'Event';
     
+    // Sanitize all user-provided data before inserting into HTML
+    const safeIcon = escapeHtml(event.icon || '📌');
+    const safeTime = escapeHtml(event.time);
+    const safeEndTime = escapeHtml(event.end_time);
+    const safeStatus = escapeHtml(event.status);
+    const safeColor = escapeHtml(event.color || '#6b7280');
+    const safeRelation = escapeHtml(event.relation);
+    const safeId = encodeURIComponent(event.id || '');
+    
     let html = '<div class="upcoming-item" style="border: none; padding: 0;">';
-    html += '<div class="upcoming-icon" style="font-size: 2rem;">' + (event.icon || '📌') + '</div>';
+    html += '<div class="upcoming-icon" style="font-size: 2rem;">' + safeIcon + '</div>';
     html += '<div class="upcoming-details">';
     
     if (event.time) {
-        html += '<p class="mb-1"><strong>Time:</strong> ' + event.time;
-        if (event.end_time) html += ' - ' + event.end_time;
+        html += '<p class="mb-1"><strong>Time:</strong> ' + safeTime;
+        if (event.end_time) html += ' - ' + safeEndTime;
         html += '</p>';
     }
     
     if (event.status) {
-        html += '<p class="mb-1"><strong>Status:</strong> <span class="badge" style="background: ' + (event.color || '#6b7280') + ';">' + event.status + '</span></p>';
+        html += '<p class="mb-1"><strong>Status:</strong> <span class="badge" style="background: ' + safeColor + ';">' + safeStatus + '</span></p>';
     }
     
     if (event.relation) {
-        html += '<p class="mb-1"><strong>Relation:</strong> ' + event.relation + '</p>';
+        html += '<p class="mb-1"><strong>Relation:</strong> ' + safeRelation + '</p>';
     }
 
     if (event.is_recurring) {
@@ -527,17 +543,19 @@ function showEventDetails(event) {
     }
     
     if (event.age !== undefined && event.age > 0) {
-        html += '<p class="mb-1"><strong>Turning:</strong> ' + event.age + ' years old</p>';
+        const safeAge = parseInt(event.age, 10) || 0;
+        html += '<p class="mb-1"><strong>Turning:</strong> ' + safeAge + ' years old</p>';
     }
     
     if (event.amount) {
-        html += '<p class="mb-1"><strong>Amount:</strong> $' + event.amount.toFixed(2) + '</p>';
+        const safeAmount = parseFloat(event.amount) || 0;
+        html += '<p class="mb-1"><strong>Amount:</strong> $' + safeAmount.toFixed(2) + '</p>';
     }
     
     if (event.source) {
         const links = {
             'calendar': '/calendar',
-            'vacation': '/vacation/trip/' + event.id,
+            'vacation': '/vacation/trip/' + safeId,
             'family': '/family',
             'bill': '/finance/bills',
             'maintenance': '/vehicle',

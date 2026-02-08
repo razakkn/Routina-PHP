@@ -8,11 +8,11 @@
 
     function initShell(shell) {
         if (!shell) return;
-        const list = shell.querySelector('.md-list');
         const detail = shell.querySelector('.md-detail');
         const detailContent = shell.querySelector('.md-detail-content') || detail;
         const backBtn = shell.querySelector('.md-back');
         const cache = new Map();
+        let abortController = null;
 
         function applyMode() {
             const split = mq.matches;
@@ -38,6 +38,7 @@
         function setDetailText(text) {
             if (detailContent) {
                 detailContent.textContent = String(text || '');
+                detailContent.classList.remove('text-muted');
             }
             showDetail();
         }
@@ -46,6 +47,7 @@
             if (!detailContent || !template) return;
             const nodes = Array.from(template.childNodes).map((node) => node.cloneNode(true));
             detailContent.replaceChildren(...nodes);
+            detailContent.classList.remove('text-muted');
             showDetail();
         }
 
@@ -55,17 +57,29 @@
                 setDetailText(cache.get(url));
                 return;
             }
+            
+            // Cancel any in-flight request
+            if (abortController) {
+                abortController.abort();
+            }
+            abortController = new AbortController();
+            
             if (detailContent) {
                 detailContent.textContent = 'Loading...';
                 detailContent.classList.add('text-muted');
             }
-            fetch(url, { headers: { 'X-Requested-With': 'fetch' } })
+            fetch(url, { 
+                headers: { 'X-Requested-With': 'fetch' },
+                signal: abortController.signal
+            })
                 .then((res) => res.ok ? res.text() : Promise.reject(res.status))
                 .then((html) => {
                     cache.set(url, html);
                     setDetailText(html);
                 })
-                .catch(() => {
+                .catch((err) => {
+                    // Ignore abort errors
+                    if (err.name === 'AbortError') return;
                     if (detailContent) {
                         detailContent.textContent = 'Unable to load details.';
                         detailContent.classList.add('text-muted');

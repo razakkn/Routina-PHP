@@ -422,13 +422,14 @@ class AuthService
         $db = Database::getConnection();
         $email = strtolower(trim($email));
 
-        // Check main users table
+        // Check main users table (only active users)
         $params = ['email' => $email];
         if ($excludeUserId) {
             $params['exclude'] = $excludeUserId;
         }
 
-        $sql = "SELECT id, email, routina_id, display_name FROM users WHERE LOWER(email) = :email";
+        // First try with is_active filter
+        $sql = "SELECT id, email, routina_id, display_name FROM users WHERE LOWER(email) = :email AND (is_active = 1 OR is_active IS NULL)";
         if ($excludeUserId) {
             $sql .= " AND id != :exclude";
         }
@@ -437,18 +438,30 @@ class AuthService
             $stmt->execute($params);
             $user = $stmt->fetch();
         } catch (\PDOException $e) {
-            // Backward-compatible: some deployments may not have routina_id
+            // Backward-compatible: some deployments may not have routina_id or is_active columns
             $msg = strtolower($e->getMessage());
             if (strpos($msg, 'unknown column') !== false || strpos($msg, 'no such column') !== false || strpos($msg, 'does not exist') !== false || $e->getCode() === '42S22') {
-                $sql = "SELECT id, email, display_name FROM users WHERE LOWER(email) = :email";
+                // Try without is_active filter (old schema)
+                $sql = "SELECT id, email, routina_id, display_name FROM users WHERE LOWER(email) = :email";
                 if ($excludeUserId) {
                     $sql .= " AND id != :exclude";
                 }
-                $stmt = $db->prepare($sql);
-                $stmt->execute($params);
-                $user = $stmt->fetch();
-                if (is_array($user)) {
-                    $user['routina_id'] = null;
+                try {
+                    $stmt = $db->prepare($sql);
+                    $stmt->execute($params);
+                    $user = $stmt->fetch();
+                } catch (\PDOException $e2) {
+                    // Even routina_id might not exist
+                    $sql = "SELECT id, email, display_name FROM users WHERE LOWER(email) = :email";
+                    if ($excludeUserId) {
+                        $sql .= " AND id != :exclude";
+                    }
+                    $stmt = $db->prepare($sql);
+                    $stmt->execute($params);
+                    $user = $stmt->fetch();
+                    if (is_array($user)) {
+                        $user['routina_id'] = null;
+                    }
                 }
             } else {
                 throw $e;
@@ -568,8 +581,20 @@ class AuthService
         $db = Database::getConnection();
         $routinaId = strtolower(trim($routinaId));
         
-        $stmt = $db->prepare("SELECT COUNT(*) FROM users WHERE LOWER(routina_id) = :rid");
-        $stmt->execute(['rid' => $routinaId]);
+        // Only check active users (soft-deleted accounts don't block the ID)
+        try {
+            $stmt = $db->prepare("SELECT COUNT(*) FROM users WHERE LOWER(routina_id) = :rid AND (is_active = 1 OR is_active IS NULL)");
+            $stmt->execute(['rid' => $routinaId]);
+        } catch (\PDOException $e) {
+            // Fallback for schemas without is_active column
+            $msg = strtolower($e->getMessage());
+            if (strpos($msg, 'unknown column') !== false || strpos($msg, 'no such column') !== false || strpos($msg, 'does not exist') !== false) {
+                $stmt = $db->prepare("SELECT COUNT(*) FROM users WHERE LOWER(routina_id) = :rid");
+                $stmt->execute(['rid' => $routinaId]);
+            } else {
+                throw $e;
+            }
+        }
         
         return (int)$stmt->fetchColumn() === 0;
     }
