@@ -177,6 +177,12 @@ header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: same-origin');
 header('Permissions-Policy: geolocation=(self), microphone=(), camera=()');
 
+// Enforce HSTS (Strict-Transport-Security) to prevent MitM attacks
+// max-age=86400 (24 hours), includeSubDomains for wildcard SSL coverage
+if ($secureCookie) {
+    header('Strict-Transport-Security: max-age=86400; includeSubDomains');
+}
+
 // Simple static helper: serve /galaxy or /galaxy.html directly from public folder for demo preview
 $reqPath = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($reqPath === '/galaxy' || $reqPath === '/galaxy.html') {

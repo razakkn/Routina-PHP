@@ -36,13 +36,14 @@ if ($deletionDate) {
         body {
             min-height: 100vh;
             overflow-x: hidden;
+            overflow-y: auto;
             display: flex;
             justify-content: center;
             align-items: center;
             background: radial-gradient(circle at top, #050a1f 0%, #030816 55%, #01010b 100%);
             font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
             color: #e6f1ff;
-            padding: 20px;
+            padding: 20px 20px 40px;
         }
 
         /* Starry background */
@@ -157,6 +158,8 @@ if ($deletionDate) {
         .user-info-value {
             color: #e6f1ff;
             font-size: 0.9rem;
+            word-break: break-word;
+            overflow-wrap: anywhere;
         }
 
         .warning-box {
