@@ -2,7 +2,13 @@ param(
     [string]$FtpServer = $env:ROUTINA_FTP_SERVER,
     [string]$FtpUser = $env:ROUTINA_FTP_USER,
     [string]$FtpPass = $env:ROUTINA_FTP_PASS,
-    [string]$RemoteRoot = $(if ($env:ROUTINA_FTP_REMOTE_ROOT) { $env:ROUTINA_FTP_REMOTE_ROOT } else { 'htdocs' }),
+    [ValidateSet('legacy','dev','prod')]
+    [string]$Profile = $(if ($env:ROUTINA_FTP_PROFILE) { $env:ROUTINA_FTP_PROFILE } else { 'legacy' }),
+    [string]$RemoteRoot = $(
+        if ($env:ROUTINA_FTP_REMOTE_ROOT) { $env:ROUTINA_FTP_REMOTE_ROOT }
+        elseif ($Profile -eq 'prod') { 'public_html' }
+        else { 'htdocs' }
+    ),
     [switch]$PublicToRoot,
     [switch]$IncludeConfig,
     [int]$Retries = 2,
@@ -44,6 +50,7 @@ $ftpBase = "ftp://$FtpServer/$RemoteRoot"
 
 Write-Host "Uploading from: $LocalBase" -ForegroundColor Cyan
 Write-Host "Uploading to:   $ftpBase" -ForegroundColor Cyan
+Write-Host "Profile:        $Profile" -ForegroundColor DarkGray
 if ($PublicToRoot) {
     Write-Host 'Mode: public/ folder uploads to remote root (shared hosting docroot).' -ForegroundColor DarkGray
 } else {
