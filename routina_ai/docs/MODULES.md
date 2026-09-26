@@ -133,13 +133,25 @@ Security: outbound messages require recipient validation and confirmation for se
 
 Purpose: smart-home entities, states, services, and integration mapping.
 
-Planned resources:
+Implemented resources:
 
-- `GET /api/v1/devices/entities`
-- `GET /api/v1/devices/states`
-- `POST /api/v1/devices/services`
+- `GET /api/v1/devices/entities` — requires `devices:read`; lists Home Assistant entities with friendly names and domains.
+- `GET /api/v1/devices/states?domain=light` — requires `devices:read`; proxies Home Assistant state data with optional domain filtering.
+- `POST /api/v1/devices/services` — requires `devices:write`; body: `{ "domain": "light", "service": "turn_on", "entity_id": "light.kitchen", "data": {} }`.
+- `POST /api/v1/devices/announce` — requires `devices:write`; body: `{ "message": "Dinner is ready" }`; sends Home Assistant TTS to the configured announcement media player.
 
-Home Assistant is the preferred device abstraction. Device actions require allowlisted services, household authorization, and audit events.
+Home Assistant is the preferred device abstraction. Device actions require allowlisted services, household authorization, and audit events. Configure `HOME_ASSISTANT_URL`, `HOME_ASSISTANT_TOKEN`, `ROUTINA_DEVICE_ALLOWED_SERVICES`, `ROUTINA_ANNOUNCEMENT_MEDIA_PLAYER`, and `ROUTINA_TTS_ENTITY` in the environment.
+
+## Reporting
+
+Purpose: daily and weekly household summaries for dashboards, automations, and AI briefings.
+
+Implemented resources:
+
+- `GET /api/v1/reports/daily?date=YYYY-MM-DD` — requires `reports:read`; returns task counts for the requested date.
+- `GET /api/v1/reports/weekly?week_start=YYYY-MM-DD` — requires `reports:read`; returns task counts for the week starting on the requested date.
+
+The current reporting slice summarizes the SQLite task table only. Future reporting should add calendar, finance, health, vehicles, notifications, and trend deltas after those modules have production repositories.
 
 ## AI and RAG
 

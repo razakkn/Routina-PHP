@@ -19,7 +19,8 @@ final class ApiCatalog
             'health' => ['scope' => 'health:read', 'resources' => ['records', 'measurements', 'plans']],
             'journal' => ['scope' => 'journal:read', 'resources' => ['entries', 'search']],
             'notifications' => ['scope' => 'notifications:read', 'resources' => ['preferences', 'deliveries']],
-            'devices' => ['scope' => 'devices:read', 'resources' => ['entities', 'states', 'services']],
+            'devices' => ['scope' => 'devices:read', 'resources' => ['entities', 'states', 'services', 'announce']],
+            'reports' => ['scope' => 'reports:read', 'resources' => ['daily', 'weekly']],
             'admin' => ['scope' => 'admin:read', 'resources' => ['audit', 'metrics', 'diagnostics']],
         ];
     }

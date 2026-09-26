@@ -24,7 +24,8 @@ Project state and restart instructions are recorded in [PROJECT_STATUS.md](PROJE
 - [ ] Health API with private-by-default access controls.
 - [ ] Journal API and permission-aware semantic search.
 - [ ] Notifications API and delivery workers.
-- [ ] Devices API and Home Assistant adapter.
+- [x] Devices API and Home Assistant adapter: entities, states, allowlisted service calls, and TTS announcements.
+- [x] Reports: daily and weekly task summaries.
 
 ## AI and RAG
 

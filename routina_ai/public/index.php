@@ -12,10 +12,14 @@ use Routina\Auth\ProviderCatalog;
 use Routina\Auth\OAuthFlow;
 use Routina\Core\Database;
 use Routina\Core\EventStore;
+use Routina\Domain\Devices\DeviceService;
+use Routina\Domain\Reports\ReportingService;
 use Routina\Domain\Tasks\TaskService;
 
 $router = new Router();
 $tasks = new TaskService();
+$devices = new DeviceService();
+$reports = new ReportingService();
 $events = new EventStore(Database::connection());
 
 $router->get('/', static fn (): JsonResponse => JsonResponse::ok([
@@ -35,12 +39,17 @@ $router->get('/api/v1/capabilities', static fn (): JsonResponse => JsonResponse:
         'list_today_events',
         'create_task',
         'complete_task',
+        'list_devices',
+        'call_device_service',
+        'announce_at_home',
+        'daily_report',
+        'weekly_report',
         'search_household_knowledge',
     ],
     'integrations' => ['alexa', 'google_home', 'home_assistant'],
     'modules' => [
         'auth', 'households', 'family', 'calendar', 'tasks', 'vehicles',
-        'finance', 'health', 'journal', 'notifications', 'devices', 'admin',
+        'finance', 'health', 'journal', 'notifications', 'devices', 'reports', 'admin',
     ],
 ]));
 
@@ -55,7 +64,8 @@ $router->get('/api/v1/modules', static fn (): JsonResponse => JsonResponse::ok([
     ['name' => 'health', 'status' => 'planned', 'base_path' => '/api/v1/health'],
     ['name' => 'journal', 'status' => 'planned', 'base_path' => '/api/v1/journal'],
     ['name' => 'notifications', 'status' => 'planned', 'base_path' => '/api/v1/notifications'],
-    ['name' => 'devices', 'status' => 'planned', 'base_path' => '/api/v1/devices'],
+    ['name' => 'devices', 'status' => 'active', 'base_path' => '/api/v1/devices'],
+    ['name' => 'reports', 'status' => 'active', 'base_path' => '/api/v1/reports'],
     ['name' => 'admin', 'status' => 'planned', 'base_path' => '/api/v1/admin'],
 ]]));
 
@@ -84,6 +94,78 @@ $router->get('/api/v1/admin/logs', static function () use ($events): JsonRespons
     $type = (string) ($_GET['type'] ?? 'audit_events');
     $limit = (int) ($_GET['limit'] ?? 100);
     return JsonResponse::ok(['data' => $events->recent($type, $limit)]);
+});
+
+$router->get('/api/v1/devices/entities', static function () use ($devices): JsonResponse {
+    Authenticator::require('devices:read');
+    return JsonResponse::ok(['data' => $devices->entities()]);
+});
+
+$router->get('/api/v1/devices/states', static function () use ($devices): JsonResponse {
+    Authenticator::require('devices:read');
+    $domain = isset($_GET['domain']) ? (string) $_GET['domain'] : null;
+    return JsonResponse::ok(['data' => $devices->states($domain)]);
+});
+
+$router->post('/api/v1/devices/services', static function () use ($devices, $events): JsonResponse {
+    $auth = Authenticator::require('devices:write');
+    $payload = json_decode(file_get_contents('php://input') ?: '{}', true);
+    if (!is_array($payload)) {
+        return new JsonResponse(['error' => 'Invalid JSON'], 400);
+    }
+
+    try {
+        $result = $devices->callService(
+            (string) ($payload['domain'] ?? ''),
+            (string) ($payload['service'] ?? ''),
+            isset($payload['entity_id']) ? (string) $payload['entity_id'] : null,
+            isset($payload['data']) && is_array($payload['data']) ? $payload['data'] : [],
+        );
+        $events->audit('device.service_called', 'home_assistant_service', 'allowed', [
+            'actor' => $auth->subject,
+            'household_id' => $auth->householdId,
+            'metadata' => ['domain' => $payload['domain'] ?? '', 'service' => $payload['service'] ?? '', 'entity_id' => $payload['entity_id'] ?? null],
+        ]);
+        return JsonResponse::ok(['data' => $result]);
+    } catch (InvalidArgumentException|RuntimeException $exception) {
+        return new JsonResponse(['error' => $exception->getMessage()], 422);
+    }
+});
+
+$router->post('/api/v1/devices/announce', static function () use ($devices, $events): JsonResponse {
+    $auth = Authenticator::require('devices:write');
+    $payload = json_decode(file_get_contents('php://input') ?: '{}', true);
+    if (!is_array($payload)) {
+        return new JsonResponse(['error' => 'Invalid JSON'], 400);
+    }
+
+    try {
+        $result = $devices->announce(
+            (string) ($payload['message'] ?? ''),
+            isset($payload['media_player_entity_id']) ? (string) $payload['media_player_entity_id'] : null,
+            isset($payload['tts_entity_id']) ? (string) $payload['tts_entity_id'] : null,
+        );
+        $events->audit('device.announcement_sent', 'home_assistant_tts', 'allowed', [
+            'actor' => $auth->subject,
+            'household_id' => $auth->householdId,
+            'metadata' => ['message_length' => strlen((string) ($payload['message'] ?? ''))],
+        ]);
+        return JsonResponse::ok(['data' => $result]);
+    } catch (InvalidArgumentException|RuntimeException $exception) {
+        return new JsonResponse(['error' => $exception->getMessage()], 422);
+    }
+});
+
+$router->get('/api/v1/reports/daily', static function () use ($reports): JsonResponse {
+    $auth = Authenticator::require('reports:read');
+    $date = isset($_GET['date']) ? (string) $_GET['date'] : null;
+    return JsonResponse::ok(['data' => $reports->daily($auth->householdId, $date)]);
+});
+
+$router->get('/api/v1/reports/weekly', static function () use ($reports): JsonResponse {
+    $auth = Authenticator::require('reports:read');
+    $weekStart = isset($_GET['week_start']) ? (string) $_GET['week_start'] : null;
+    return JsonResponse::ok(['data' => $reports->weekly($auth->householdId, $weekStart)]);
 });
 
 $router->get('/api/v1/tasks/today', static function () use ($tasks): JsonResponse {
