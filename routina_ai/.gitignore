@@ -1,0 +1,7 @@
+.env
+vendor/
+storage/*.sqlite
+storage/cache/
+storage/logs/
+storage/uploads/
+storage/sessions/

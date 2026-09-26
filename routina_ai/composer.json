@@ -1,0 +1,16 @@
+{
+    "name": "routina/ai-platform",
+    "description": "API-first AI-native Routina platform",
+    "type": "project",
+    "require": {
+        "php": ">=8.2",
+        "jumbojett/openid-connect-php": "^1.0",
+        "league/oauth2-client": "^2.7",
+        "league/oauth2-facebook": "^2.2"
+    },
+    "autoload": {
+        "psr-4": {
+            "Routina\\": "src/"
+        }
+    }
+}
